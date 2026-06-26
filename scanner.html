@@ -8,13 +8,14 @@
   <style>
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     body { margin:0; font-family: -apple-system, 'Malgun Gothic', sans-serif; background:#0f172a; color:#fff; min-height:100vh; display:flex; flex-direction:column; }
-    header { padding:14px 16px; font-size:16px; font-weight:800; background:#1e293b; display:flex; align-items:center; gap:8px; }
+    header { padding:14px 16px; font-size:16px; font-weight:800; background:#1e293b; }
     .wrap { flex:1; display:flex; flex-direction:column; align-items:center; padding:16px; }
     .frame { position:relative; width:100%; max-width:520px; background:#000; border-radius:14px; overflow:hidden; }
-    video { width:100%; max-height:64vh; object-fit:cover; display:block; }
+    video { width:100%; max-height:60vh; object-fit:cover; display:block; }
     .reticle { position:absolute; left:8%; right:8%; top:32%; bottom:32%; border:3px solid #34C759; border-radius:12px; box-shadow:0 0 0 9999px rgba(0,0,0,0.30); }
     .status { margin-top:14px; font-size:15px; font-weight:700; text-align:center; min-height:22px; }
-    .result { margin-top:10px; font-size:22px; font-weight:800; color:#34C759; word-break:break-all; text-align:center; }
+    .result { margin-top:8px; font-size:22px; font-weight:800; color:#34C759; word-break:break-all; text-align:center; }
+    .snap { margin-top:10px; max-width:180px; border-radius:8px; display:none; border:2px solid #334155; }
     .btns { display:flex; gap:10px; width:100%; max-width:520px; margin-top:16px; }
     button { flex:1; padding:14px; border:none; border-radius:10px; font-size:15px; font-weight:700; cursor:pointer; }
     .b-green { background:#34C759; color:#06310F; }
@@ -31,13 +32,14 @@
     </div>
     <div class="status" id="status">카메라 준비 중...</div>
     <div class="result" id="result"></div>
+    <img id="snap" class="snap" alt="촬영본">
     <div class="btns">
       <button class="b-green" id="btn-again" style="display:none;" onclick="restart()">다시 스캔</button>
       <button class="b-gray" onclick="closeOrBack()">닫기</button>
     </div>
     <div class="hint">
       바코드를 초록 사각형 안에 맞추면 자동 인식됩니다.<br>
-      인식 값은 제품관리시스템 화면으로 자동 전달됩니다.
+      인식한 시리얼과 촬영 이미지가 제품관리시스템으로 자동 전달됩니다.
     </div>
   </div>
 
@@ -45,10 +47,37 @@
     var reader = null;
     var statusEl = document.getElementById('status');
     var resultEl = document.getElementById('result');
+    var snapEl = document.getElementById('snap');
     var againBtn = document.getElementById('btn-again');
+
+    // 바코드 원문에서 실제 시리얼만 추출
+    //  예) HTTP://M.PAYFREE.CO.KR/QR/C.ASPX?A=10102FLX2410800090  →  10102FLX2410800090
+    function extractSerial(raw) {
+      var s = String(raw).trim().toUpperCase();
+      var m = s.match(/[?&]A=([A-Z0-9]+)/);          // payfree QR 파라미터
+      if (m) return m[1];
+      if (s.indexOf('=') >= 0) {                      // 기타 URL 파라미터
+        var tail = s.split('=').pop().replace(/[^A-Z0-9]/g, '');
+        if (tail.length >= 10) return tail;
+      }
+      return s.replace(/[^A-Z0-9]/g, '');             // 일반 바코드(영숫자만)
+    }
+
+    // 현재 카메라 프레임을 캡처 → JPEG dataURL
+    function grabFrame() {
+      try {
+        var v = document.getElementById('video');
+        if (!v.videoWidth) return null;
+        var c = document.createElement('canvas');
+        c.width = v.videoWidth; c.height = v.videoHeight;
+        c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+        return c.toDataURL('image/jpeg', 0.82);
+      } catch (e) { return null; }
+    }
 
     function start() {
       resultEl.innerText = '';
+      snapEl.style.display = 'none';
       againBtn.style.display = 'none';
       statusEl.innerText = '카메라 준비 중...';
       try {
@@ -63,27 +92,27 @@
     }
 
     function onResult(code) {
-      var serial = String(code).replace(/\s+/g, '').toUpperCase();
+      var image = grabFrame();              // 스트림 정지 전에 프레임 캡처
       try { if (reader) reader.reset(); } catch(e){}
-      statusEl.innerText = '✅ 인식 완료';
+
+      var serial = extractSerial(code);
       resultEl.innerText = serial;
+      if (image) { snapEl.src = image; snapEl.style.display = 'block'; }
       againBtn.style.display = 'block';
 
-      // 1) 부모(앱) 창으로 전달
       var sent = false;
       try {
         if (window.opener && !window.opener.closed) {
-          window.opener.postMessage({ type: 'WMS_SCAN_RESULT', serial: serial }, '*');
+          window.opener.postMessage({ type: 'WMS_SCAN_RESULT', serial: serial, image: image, raw: String(code) }, '*');
           sent = true;
         }
       } catch (e) {}
 
-      // 2) 부모 창이 있으면 잠시 후 자동으로 닫기
       if (sent) {
         statusEl.innerText = '✅ 앱으로 전송 완료 — 창을 닫습니다';
-        setTimeout(function(){ try { window.close(); } catch(e){} }, 900);
+        setTimeout(function(){ try { window.close(); } catch(e){} }, 1000);
       } else {
-        statusEl.innerText = '✅ 인식 완료 — 아래 값을 복사해 입력하세요';
+        statusEl.innerText = '✅ 인식 완료 — 아래 시리얼을 복사해 입력하세요';
       }
     }
 
@@ -92,7 +121,7 @@
     function closeOrBack() {
       try { if (reader) reader.reset(); } catch(e){}
       try { window.close(); } catch(e){}
-      history.length > 1 ? history.back() : (statusEl.innerText = '이 창을 닫아 주세요.');
+      if (history.length > 1) history.back(); else statusEl.innerText = '이 창을 닫아 주세요.';
     }
 
     window.addEventListener('load', start);
