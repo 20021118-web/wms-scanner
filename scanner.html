@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>바코드 스캐너</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body { margin:0; font-family: -apple-system, 'Malgun Gothic', sans-serif; background:#0f172a; color:#fff; min-height:100vh; display:flex; flex-direction:column; }
+    header { padding:14px 16px; font-size:16px; font-weight:800; background:#1e293b; display:flex; align-items:center; gap:8px; }
+    .wrap { flex:1; display:flex; flex-direction:column; align-items:center; padding:16px; }
+    .frame { position:relative; width:100%; max-width:520px; background:#000; border-radius:14px; overflow:hidden; }
+    video { width:100%; max-height:64vh; object-fit:cover; display:block; }
+    .reticle { position:absolute; left:8%; right:8%; top:32%; bottom:32%; border:3px solid #34C759; border-radius:12px; box-shadow:0 0 0 9999px rgba(0,0,0,0.30); }
+    .status { margin-top:14px; font-size:15px; font-weight:700; text-align:center; min-height:22px; }
+    .result { margin-top:10px; font-size:22px; font-weight:800; color:#34C759; word-break:break-all; text-align:center; }
+    .btns { display:flex; gap:10px; width:100%; max-width:520px; margin-top:16px; }
+    button { flex:1; padding:14px; border:none; border-radius:10px; font-size:15px; font-weight:700; cursor:pointer; }
+    .b-green { background:#34C759; color:#06310F; }
+    .b-gray { background:#334155; color:#fff; }
+    .hint { margin-top:12px; font-size:12px; color:#94a3b8; text-align:center; line-height:1.5; }
+  </style>
+</head>
+<body>
+  <header>📷 제품 바코드 / QR 스캐너</header>
+  <div class="wrap">
+    <div class="frame">
+      <video id="video" muted playsinline></video>
+      <div class="reticle"></div>
+    </div>
+    <div class="status" id="status">카메라 준비 중...</div>
+    <div class="result" id="result"></div>
+    <div class="btns">
+      <button class="b-green" id="btn-again" style="display:none;" onclick="restart()">다시 스캔</button>
+      <button class="b-gray" onclick="closeOrBack()">닫기</button>
+    </div>
+    <div class="hint">
+      바코드를 초록 사각형 안에 맞추면 자동 인식됩니다.<br>
+      인식 값은 제품관리시스템 화면으로 자동 전달됩니다.
+    </div>
+  </div>
+
+  <script>
+    var reader = null;
+    var statusEl = document.getElementById('status');
+    var resultEl = document.getElementById('result');
+    var againBtn = document.getElementById('btn-again');
+
+    function start() {
+      resultEl.innerText = '';
+      againBtn.style.display = 'none';
+      statusEl.innerText = '카메라 준비 중...';
+      try {
+        reader = new ZXing.BrowserMultiFormatReader();
+        reader.decodeFromConstraints(
+          { audio:false, video:{ facingMode:{ ideal:'environment' } } },
+          'video',
+          function (res) { if (res) onResult(res.getText ? res.getText() : res.text); }
+        ).then(function(){ statusEl.innerText = '바코드를 비춰주세요...'; })
+         .catch(function(e){ statusEl.innerText = '카메라를 열 수 없습니다: ' + e; });
+      } catch (e) { statusEl.innerText = '스캐너 오류: ' + e; }
+    }
+
+    function onResult(code) {
+      var serial = String(code).replace(/\s+/g, '').toUpperCase();
+      try { if (reader) reader.reset(); } catch(e){}
+      statusEl.innerText = '✅ 인식 완료';
+      resultEl.innerText = serial;
+      againBtn.style.display = 'block';
+
+      // 1) 부모(앱) 창으로 전달
+      var sent = false;
+      try {
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage({ type: 'WMS_SCAN_RESULT', serial: serial }, '*');
+          sent = true;
+        }
+      } catch (e) {}
+
+      // 2) 부모 창이 있으면 잠시 후 자동으로 닫기
+      if (sent) {
+        statusEl.innerText = '✅ 앱으로 전송 완료 — 창을 닫습니다';
+        setTimeout(function(){ try { window.close(); } catch(e){} }, 900);
+      } else {
+        statusEl.innerText = '✅ 인식 완료 — 아래 값을 복사해 입력하세요';
+      }
+    }
+
+    function restart() { start(); }
+
+    function closeOrBack() {
+      try { if (reader) reader.reset(); } catch(e){}
+      try { window.close(); } catch(e){}
+      history.length > 1 ? history.back() : (statusEl.innerText = '이 창을 닫아 주세요.');
+    }
+
+    window.addEventListener('load', start);
+    window.addEventListener('pagehide', function(){ try { if (reader) reader.reset(); } catch(e){} });
+  </script>
+</body>
+</html>
