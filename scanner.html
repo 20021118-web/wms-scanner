@@ -25,6 +25,7 @@
     .card { position:absolute; left:10px; right:10px; bottom:10px; background:rgba(15,23,42,0.88); border-radius:12px; padding:12px 14px; display:none; border-left:6px solid #64748b; }
     .card .st { font-size:22px; font-weight:900; }
     .card .row { font-size:15px; margin-top:4px; }
+    .ai { position:absolute; top:10px; left:10px; background:rgba(124,58,237,0.9); color:#fff; font-size:12px; font-weight:800; padding:5px 10px; border-radius:20px; display:none; }
     .card .sn { font-family:monospace; font-size:12px; color:#94a3b8; margin-top:4px; }
   </style>
 </head>
@@ -34,6 +35,7 @@
     <div class="frame">
       <video id="video" muted playsinline></video>
       <div class="reticle"></div>
+      <div class="ai" id="ai-badge">🤖 AI 판독 중...</div>
       <div class="card" id="card">
         <div class="st" id="c-status"></div>
         <div class="row" id="c-model"></div>
@@ -47,6 +49,7 @@
     <div class="btns">
       <button class="b-green" id="btn-again" style="display:none;" onclick="restart()">다시 스캔</button>
       <button class="b-green" id="btn-act" style="display:none;" onclick="sendForAction()">이 제품 처리하기</button>
+      <button class="b-gray" id="btn-ai" onclick="aiReadNow()">🤖 AI로 읽기</button>
       <button class="b-gray" onclick="closeOrBack()">닫기</button>
     </div>
     <div class="hint" id="hint">
@@ -96,6 +99,7 @@
     }
 
     function start() {
+      accepted = false; lastGoodAt = Date.now();
       resultEl.innerText = '';
       snapEl.style.display = 'none';
       againBtn.style.display = 'none';
@@ -116,17 +120,23 @@
     }
 
     // ── 입력용(기존): 규격 맞는 시리얼 1건을 앱으로 보내고 닫는다 ──
-    var lastRaw = '', sameCount = 0;
+    var lastRaw = '', sameCount = 0, accepted = false;
     function onResult(code) {
       var serial = extractSerial(code);
       if (!plausibleSerial(serial)) {                 // 작은 바코드·오인식은 무시하고 계속 스캔
         statusEl.innerText = '시리얼 바코드가 아닙니다 (' + serial.length + '자) — 큰 바코드를 비춰주세요';
         return;
       }
+      lastGoodAt = Date.now();
       if (serial === lastRaw) sameCount++; else { lastRaw = serial; sameCount = 1; }
       if (sameCount < 2) return;                      // 같은 값 2번 연속일 때만 채택
+      acceptInput(serial, String(code), null);
+    }
 
-      var image = grabFrame();              // 스트림 정지 전에 프레임 캡처
+    function acceptInput(serial, raw, frame) {
+      if (accepted) return;
+      accepted = true;
+      var image = frame || grabFrame();              // 스트림 정지 전에 프레임 캡처
       try { if (reader) reader.reset(); } catch(e){}
 
       resultEl.innerText = serial;
@@ -136,7 +146,7 @@
       var sent = false;
       try {
         if (window.opener && !window.opener.closed) {
-          window.opener.postMessage({ type: 'WMS_SCAN_RESULT', serial: serial, image: image, raw: String(code) }, '*');
+          window.opener.postMessage({ type: 'WMS_SCAN_RESULT', serial: serial, image: image, raw: raw }, '*');
           sent = true;
         }
       } catch (e) {}
@@ -161,7 +171,12 @@
       if (!plausibleSerial(serial)) return;           // 작은 바코드는 조용히 무시
       if (serial === candidate) candCount++; else { candidate = serial; candCount = 1; }
       if (candCount < 2) return;                      // 같은 값 2번 연속이어야 확정
-      lastSeenAt = Date.now();
+      confirmLookup(serial, false);
+    }
+
+    function confirmLookup(serial, byAi) {
+      lastSeenAt = Date.now(); lastGoodAt = Date.now();
+      document.getElementById('c-serial').innerText = serial + (byAi ? '  · AI 판독' : '');
       if (serial === current) return;
       current = serial;
       if (cache[serial]) return showCard(serial, cache[serial]);
@@ -187,7 +202,6 @@
     function showCard(serial, d) {
       var card = document.getElementById('card');
       card.style.display = 'block';
-      document.getElementById('c-serial').innerText = serial;
       document.getElementById('btn-act').style.display = 'block';
       if (!d) {
         card.style.borderLeftColor = '#64748b';
@@ -226,6 +240,66 @@
       document.getElementById('card').style.opacity = (Date.now() - lastSeenAt > 3000) ? '0.45' : '1';
     }, 500);
 
+    // ── AI 판독 (바코드가 2.5초 넘게 안 잡히면 화면을 찍어 앱의 Vertex AI 로) ──
+    // 키는 앱(Apps Script)에만 있다. 이 페이지는 사진만 보내고 결과만 받는다.
+    var AI_IDLE_MS = 2500, AI_GAP_MS = 3000;
+    var lastGoodAt = Date.now(), aiBusy = false, aiLastAt = 0, aiSeq = 0, aiFails = 0;
+    var aiBadge = document.getElementById('ai-badge');
+
+    function frameForAi() {                     // 긴 변 1280px 로 줄여 보낸다
+      var v = document.getElementById('video');
+      if (!v.videoWidth) return null;
+      var r = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight));
+      var c = document.createElement('canvas');
+      c.width = Math.round(v.videoWidth * r); c.height = Math.round(v.videoHeight * r);
+      c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+      return c.toDataURL('image/jpeg', 0.85);
+    }
+
+    function aiRequest(manual) {
+      if (aiBusy || accepted) return;
+      if (!window.opener || window.opener.closed) { statusEl.innerText = '앱 창이 닫혀 AI 판독을 쓸 수 없습니다.'; return; }
+      var img = frameForAi();
+      if (!img) return;
+      aiBusy = true; aiLastAt = Date.now();
+      aiBadge.style.display = 'block';
+      var id = ++aiSeq;
+      aiPending[id] = img;
+      try { window.opener.postMessage({ type: 'WMS_AI_REQ', id: id, image: img, manual: !!manual }, '*'); }
+      catch (e) { aiBusy = false; aiBadge.style.display = 'none'; }
+      setTimeout(function () { if (aiPending[id]) { delete aiPending[id]; aiBusy = false; aiBadge.style.display = 'none'; } }, 20000);
+    }
+    var aiPending = {};
+
+    function aiReadNow() { aiRequest(true); }
+
+    window.addEventListener('message', function (e) {
+      var d = e.data;
+      if (!d || d.type !== 'WMS_AI_RES' || !aiPending[d.id]) return;
+      var frame = aiPending[d.id];
+      delete aiPending[d.id];
+      aiBusy = false; aiBadge.style.display = 'none';
+      var serial = String(d.serial || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!plausibleSerial(serial) || (d.confidence || 0) < 0.5) {
+        aiFails++;
+        statusEl.innerText = 'AI도 못 읽었습니다' + (d.note ? ' (' + d.note.slice(0, 40) + ')' : '') + ' — 라벨을 더 가까이, 밝게 비춰주세요';
+        return;
+      }
+      aiFails = 0;
+      statusEl.innerText = '🤖 AI 판독: ' + serial + ' (신뢰도 ' + Math.round((d.confidence || 0) * 100) + '%)';
+      if (LOOKUP) { confirmLookup(serial, true); lastGoodAt = Date.now() + 6000; }   // 같은 제품 반복 판독 방지
+      else acceptInput(serial, 'AI:' + serial, frame);
+    });
+
+    // 자동: 바코드가 한동안 안 잡히면 AI 로. 연속 실패하면 간격을 늘려 호출을 아낀다.
+    setInterval(function () {
+      if (accepted || aiBusy) return;
+      var v = document.getElementById('video');
+      if (!v || !v.videoWidth) return;
+      var gap = AI_GAP_MS * Math.min(4, 1 + aiFails);
+      if (Date.now() - lastGoodAt > AI_IDLE_MS && Date.now() - aiLastAt > gap) aiRequest(false);
+    }, 500);
+
     function restart() { start(); }
 
     function closeOrBack() {
@@ -236,7 +310,7 @@
 
     if (LOOKUP) {
       document.getElementById('title').innerText = '🔎 제품 조회 (비추면 바로 표시)';
-      document.getElementById('hint').innerHTML = '라벨의 <b>큰 시리얼 바코드</b>를 초록 사각형에 맞추세요.<br>창은 닫히지 않습니다. 여러 제품을 차례로 비추면 됩니다.';
+      document.getElementById('hint').innerHTML = '라벨의 <b>큰 시리얼 바코드</b>를 초록 사각형에 맞추세요.<br>바코드가 안 읽히면 2~3초 뒤 <b>AI가 라벨 글자를 읽습니다</b>.<br>창은 닫히지 않습니다. 여러 제품을 차례로 비추면 됩니다.';
     }
     window.addEventListener('load', start);
     window.addEventListener('pagehide', function(){ try { if (reader) reader.reset(); } catch(e){} });
