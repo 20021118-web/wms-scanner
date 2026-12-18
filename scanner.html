@@ -26,6 +26,8 @@
     .card .st { font-size:22px; font-weight:900; }
     .card .row { font-size:15px; margin-top:4px; }
     .ai { position:absolute; top:10px; left:10px; background:rgba(124,58,237,0.9); color:#fff; font-size:12px; font-weight:800; padding:5px 10px; border-radius:20px; display:none; }
+    .torch { position:absolute; top:10px; right:10px; flex:none; width:auto; padding:10px 14px; font-size:14px; font-weight:800; border-radius:22px; background:rgba(15,23,42,0.8); color:#fff; border:2px solid #475569; z-index:2; }
+    .torch.on { background:#FACC15; color:#1f2937; border-color:#FACC15; }
     .card .sn { font-family:monospace; font-size:12px; color:#94a3b8; margin-top:4px; }
   </style>
 </head>
@@ -35,6 +37,7 @@
     <div class="frame">
       <video id="video" muted playsinline></video>
       <div class="reticle"></div>
+      <button id="btn-torch" class="torch" onclick="toggleTorch()" style="display:none;">🔦 플래시 켜기</button>
       <div class="ai" id="ai-badge">🤖 AI 판독 중...</div>
       <div class="card" id="card">
         <div class="st" id="c-status"></div>
@@ -114,7 +117,7 @@
             var code = res.getText ? res.getText() : res.text;
             if (LOOKUP) onLookupFrame(code); else onResult(code);
           }
-        ).then(function(){ statusEl.innerText = '바코드를 비춰주세요...'; })
+        ).then(function(){ statusEl.innerText = '바코드를 비춰주세요...'; setupTorch(); })
          .catch(function(e){ statusEl.innerText = '카메라를 열 수 없습니다: ' + e; });
       } catch (e) { statusEl.innerText = '스캐너 오류: ' + e; }
     }
@@ -299,6 +302,46 @@
       var gap = AI_GAP_MS * Math.min(4, 1 + aiFails);
       if (Date.now() - lastGoodAt > AI_IDLE_MS && Date.now() - aiLastAt > gap) aiRequest(false);
     }, 500);
+
+    // ── 플래시(토치) — 어두운 창고용. 지원하는 폰(안드로이드 크롬 등)에서만 버튼이 보인다 ──
+    var torchOn = false;
+    function videoTrack() {
+      var v = document.getElementById('video');
+      var st = v && v.srcObject;
+      return st && st.getVideoTracks ? st.getVideoTracks()[0] : null;
+    }
+    function setupTorch(tries) {
+      tries = tries || 0;
+      var t = videoTrack();
+      if (!t) { if (tries < 20) setTimeout(function () { setupTorch(tries + 1); }, 300); return; }
+      var caps = {};
+      try { caps = t.getCapabilities ? t.getCapabilities() : {}; } catch (e) {}
+      var btn = document.getElementById('btn-torch');
+      if (caps.torch) {
+        btn.style.display = 'block';
+        if (torchOn) applyTorch(true);            // 다시 스캔 시 켠 상태 유지
+      } else {
+        btn.style.display = 'none';
+        if (tries < 6) setTimeout(function () { setupTorch(tries + 1); }, 500);   // 일부 폰은 늦게 알려준다
+      }
+    }
+    function applyTorch(on) {
+      var t = videoTrack();
+      if (!t) return Promise.resolve(false);
+      return t.applyConstraints({ advanced: [{ torch: on }] })
+        .then(function () { return true; })
+        .catch(function () { return false; });
+    }
+    function toggleTorch() {
+      var want = !torchOn;
+      applyTorch(want).then(function (ok) {
+        if (!ok) { statusEl.innerText = '이 폰에서는 플래시를 켤 수 없습니다.'; return; }
+        torchOn = want;
+        var btn = document.getElementById('btn-torch');
+        btn.className = 'torch' + (torchOn ? ' on' : '');
+        btn.innerText = torchOn ? '🔦 플래시 끄기' : '🔦 플래시 켜기';
+      });
+    }
 
     function restart() { start(); }
 
