@@ -94,8 +94,16 @@
 
     // 제품 시리얼 규격: 영숫자 18~19자, 숫자 포함. 라벨의 작은 바코드(8자리 등)는 버린다.
     function plausibleSerial(s) {
-      return s.length >= 18 && s.length <= 19 && /[0-9]/.test(s);
+      return isSpecial(s) || (s.length >= 18 && s.length <= 19 && /[0-9]/.test(s));
     }
+    // 앱에서 인쇄한 데이터매트릭스 라벨: 수동 등록 시리얼 / 랙·선반 위치
+    function specialCode(raw) {
+      var t = String(raw || '').trim().toUpperCase();
+      if (/^MANUAL-[0-9]{6}-[0-9]{3,}$/.test(t)) return t;
+      if (/^LOC:.+/.test(t)) return 'LOC:' + String(raw).trim().slice(4).trim();
+      return '';
+    }
+    function isSpecial(s) { return /^MANUAL-|^LOC:/.test(s); }
 
     // 현재 카메라 프레임을 캡처 → JPEG dataURL
     function grabFrame() {
@@ -133,7 +141,7 @@
     // ── 입력용(기존): 규격 맞는 시리얼 1건을 앱으로 보내고 닫는다 ──
     var lastRaw = '', sameCount = 0, accepted = false;
     function onResult(code) {
-      var serial = extractSerial(code);
+      var serial = specialCode(code) || extractSerial(code);
       if (!plausibleSerial(serial)) {                 // 작은 바코드·오인식은 무시하고 계속 스캔
         statusEl.innerText = '시리얼 바코드가 아닙니다 (' + serial.length + '자) — 큰 바코드를 비춰주세요';
         return;
@@ -178,7 +186,7 @@
     var lastSeenAt = 0;
 
     function onLookupFrame(code) {
-      var serial = extractSerial(code);
+      var serial = specialCode(code) || extractSerial(code);
       if (!plausibleSerial(serial)) return;           // 작은 바코드는 조용히 무시
       if (serial === candidate) candCount++; else { candidate = serial; candCount = 1; }
       if (candCount < 2) return;                      // 같은 값 2번 연속이어야 확정
@@ -190,6 +198,7 @@
       document.getElementById('c-serial').innerText = serial + (byAi ? '  · AI 판독' : '');
       if (serial === current) return;
       current = serial;
+      if (/^LOC:/.test(serial)) { cache = {}; pending = {}; }   // 위치가 바뀌면 이후 제품은 다시 조회(=그 위치로 저장)
       if (cache[serial]) return showCard(serial, cache[serial]);
       showCard(serial, null);
       if (pending[serial]) return;
