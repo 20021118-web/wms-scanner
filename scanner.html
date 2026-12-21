@@ -44,6 +44,7 @@
         <div class="row" id="c-model"></div>
         <div class="row" id="c-people"></div>
         <div class="sn" id="c-serial"></div>
+        <div id="c-extra" style="font-size:15px; font-weight:800; margin-top:6px;"></div>
       </div>
     </div>
     <div class="status" id="status">카메라 준비 중...</div>
@@ -70,6 +71,12 @@
 
     // ?mode=lookup : 창을 닫지 않고 계속 비추며 상태를 보여준다 (A4)
     var LOOKUP = /[?&]mode=lookup\b/.test(location.search);
+    var AUDIT = /[?&]audit=1\b/.test(location.search);
+    // 앱(Apps Script 화면)에서 온 메시지만 받는다
+    function fromApp(e) {
+      try { return /\.googleusercontent\.com$/.test(new URL(e.origin).hostname) || e.origin === 'https://script.google.com'; }
+      catch (er) { return false; }
+    }
 
     // 바코드 원문에서 실제 시리얼만 추출
     //  예) HTTP://M.PAYFREE.CO.KR/QR/C.ASPX?A=10102FLX2410800090  →  10102FLX2410800090
@@ -195,7 +202,7 @@
 
     window.addEventListener('message', function (e) {
       var d = e.data;
-      if (!d || d.type !== 'WMS_LOOKUP_RES') return;
+      if (!fromApp(e) || !d || d.type !== 'WMS_LOOKUP_RES') return;
       delete pending[d.serial];
       cache[d.serial] = d;
       if (d.serial === current) showCard(d.serial, d);
@@ -206,6 +213,9 @@
       var card = document.getElementById('card');
       card.style.display = 'block';
       document.getElementById('btn-act').style.display = 'block';
+      var ex = document.getElementById('c-extra');
+      ex.innerText = (d && d.extra) || '';
+      ex.style.color = (d && d.extraColor) || '#cbd5e1';
       if (!d) {
         card.style.borderLeftColor = '#64748b';
         document.getElementById('c-status').innerText = '조회 중...';
@@ -278,7 +288,7 @@
 
     window.addEventListener('message', function (e) {
       var d = e.data;
-      if (!d || d.type !== 'WMS_AI_RES' || !aiPending[d.id]) return;
+      if (!fromApp(e) || !d || d.type !== 'WMS_AI_RES' || !aiPending[d.id]) return;
       var frame = aiPending[d.id];
       delete aiPending[d.id];
       aiBusy = false; aiBadge.style.display = 'none';
@@ -352,7 +362,7 @@
     }
 
     if (LOOKUP) {
-      document.getElementById('title').innerText = '🔎 제품 조회 (비추면 바로 표시)';
+      document.getElementById('title').innerText = AUDIT ? '📋 재고 실사 (비추면 확인 처리)' : '🔎 제품 조회 (비추면 바로 표시)';
       document.getElementById('hint').innerHTML = '라벨의 <b>큰 시리얼 바코드</b>를 초록 사각형에 맞추세요.<br>바코드가 안 읽히면 2~3초 뒤 <b>AI가 라벨 글자를 읽습니다</b>.<br>창은 닫히지 않습니다. 여러 제품을 차례로 비추면 됩니다.';
     }
     window.addEventListener('load', start);
