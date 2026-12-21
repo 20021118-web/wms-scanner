@@ -45,6 +45,11 @@
         <div class="row" id="c-people"></div>
         <div class="sn" id="c-serial"></div>
         <div id="c-extra" style="font-size:15px; font-weight:800; margin-top:6px;"></div>
+        <div id="c-acts" style="display:none; gap:6px; margin-top:10px;">
+          <button type="button" onclick="cardAct('출고')" style="flex:1; padding:12px 4px; border-radius:10px; border:none; background:#2563EB; color:#fff; font-weight:800; font-size:14px;">🚚 출고</button>
+          <button type="button" onclick="cardAct('폐기함')" style="flex:1; padding:12px 4px; border-radius:10px; border:none; background:#DC2626; color:#fff; font-weight:800; font-size:14px;">🗑 폐기함</button>
+          <button type="button" onclick="cardAct('담당자')" style="flex:1; padding:12px 4px; border-radius:10px; border:none; background:#475569; color:#fff; font-weight:800; font-size:14px;">👤 담당자</button>
+        </div>
       </div>
     </div>
     <div class="status" id="status">카메라 준비 중...</div>
@@ -72,6 +77,7 @@
     // ?mode=lookup : 창을 닫지 않고 계속 비추며 상태를 보여준다 (A4)
     var LOOKUP = /[?&]mode=lookup\b/.test(location.search);
     var AUDIT = /[?&]audit=1\b/.test(location.search);
+    var BATCH = /[?&]batch=out\b/.test(location.search);
     // 앱(Apps Script 화면)에서 온 메시지만 받는다
     function fromApp(e) {
       try { return /\.googleusercontent\.com$/.test(new URL(e.origin).hostname) || e.origin === 'https://script.google.com'; }
@@ -93,8 +99,16 @@
 
     // 제품 시리얼 규격: 영숫자 18~19자, 숫자 포함. 라벨의 작은 바코드(8자리 등)는 버린다.
     function plausibleSerial(s) {
-      return s.length >= 18 && s.length <= 19 && /[0-9]/.test(s);
+      return isSpecial(s) || (s.length >= 18 && s.length <= 19 && /[0-9]/.test(s));
     }
+    // 앱에서 인쇄한 데이터매트릭스 라벨: 수동 등록 시리얼 / 랙·선반 위치
+    function specialCode(raw) {
+      var t = String(raw || '').trim().toUpperCase();
+      if (/^[A-Z0-9][A-Z0-9-]*-[0-9]{6}-[0-9]{3,}$/.test(t)) return t;   // 수동 등록: 모델명-날짜-순번
+      if (/^LOC:.+/.test(t)) return 'LOC:' + String(raw).trim().slice(4).trim();
+      return '';
+    }
+    function isSpecial(s) { return /-[0-9]{6}-[0-9]{3,}$|^LOC:/.test(s); }
 
     // 현재 카메라 프레임을 캡처 → JPEG dataURL
     function grabFrame() {
@@ -132,7 +146,7 @@
     // ── 입력용(기존): 규격 맞는 시리얼 1건을 앱으로 보내고 닫는다 ──
     var lastRaw = '', sameCount = 0, accepted = false;
     function onResult(code) {
-      var serial = extractSerial(code);
+      var serial = specialCode(code) || extractSerial(code);
       if (!plausibleSerial(serial)) {                 // 작은 바코드·오인식은 무시하고 계속 스캔
         statusEl.innerText = '시리얼 바코드가 아닙니다 (' + serial.length + '자) — 큰 바코드를 비춰주세요';
         return;
@@ -177,7 +191,7 @@
     var lastSeenAt = 0;
 
     function onLookupFrame(code) {
-      var serial = extractSerial(code);
+      var serial = specialCode(code) || extractSerial(code);
       if (!plausibleSerial(serial)) return;           // 작은 바코드는 조용히 무시
       if (serial === candidate) candCount++; else { candidate = serial; candCount = 1; }
       if (candCount < 2) return;                      // 같은 값 2번 연속이어야 확정
@@ -189,6 +203,7 @@
       document.getElementById('c-serial').innerText = serial + (byAi ? '  · AI 판독' : '');
       if (serial === current) return;
       current = serial;
+      if (/^LOC:/.test(serial)) { cache = {}; pending = {}; }   // 위치가 바뀌면 이후 제품은 다시 조회(=그 위치로 저장)
       if (cache[serial]) return showCard(serial, cache[serial]);
       showCard(serial, null);
       if (pending[serial]) return;
@@ -209,6 +224,28 @@
     });
 
     var COLORS = { '입고':'#34C759', '출고':'#3B82F6', '폐기':'#EF4444' };
+    var cardData = null;
+    function cardAct(action) {
+      if (!cardData) return;
+      var value = '';
+      if (action === '출고') { value = prompt('수령처 / 담당인', ''); if (value === null) return; }
+      if (action === '담당자') { value = prompt('새 담당자 이름', cardData.user || ''); if (value === null || !value.trim()) return; value = value.trim(); }
+      if (action !== '폐기함' && !confirm(cardData.serial + '\n' + (cardData.model || '') + '\n[' + action + '] 처리할까요?')) return;
+      var ex = document.getElementById('c-extra');
+      ex.innerText = '처리 중...'; ex.style.color = '#cbd5e1';
+      try { window.opener.postMessage({ type: 'WMS_ACTION', serial: cardData.serial, action: action, value: value, model: cardData.model, user: cardData.user }, '*'); }
+      catch (e) { ex.innerText = '앱 창과 연결이 끊겼습니다.'; }
+    }
+    window.addEventListener('message', function (e) {
+      var d = e.data;
+      if (!fromApp(e) || !d || d.type !== 'WMS_ACTION_RES') return;
+      delete cache[d.serial]; delete cache[String(d.serial).toUpperCase()];
+      var ex = document.getElementById('c-extra');
+      ex.innerText = (d.ok ? '✅ ' : '❌ ') + (d.message || '');
+      ex.style.color = d.ok ? '#34C759' : '#F87171';
+      if (d.ok && d.action !== '폐기함') document.getElementById('c-acts').style.display = 'none';
+      current = '';                      // 같은 제품을 다시 비추면 바뀐 상태로 다시 조회
+    });
     function showCard(serial, d) {
       var card = document.getElementById('card');
       card.style.display = 'block';
@@ -216,6 +253,9 @@
       var ex = document.getElementById('c-extra');
       ex.innerText = (d && d.extra) || '';
       ex.style.color = (d && d.extraColor) || '#cbd5e1';
+      // 조회 모드에서 보유(입고) 제품이면 바로 처리 버튼
+      document.getElementById('c-acts').style.display = (!AUDIT && !BATCH && d && d.found && d.status === '입고') ? 'flex' : 'none';
+      cardData = d ? { serial: serial, model: d.model, user: d.user } : null;
       if (!d) {
         card.style.borderLeftColor = '#64748b';
         document.getElementById('c-status').innerText = '조회 중...';
@@ -362,7 +402,7 @@
     }
 
     if (LOOKUP) {
-      document.getElementById('title').innerText = AUDIT ? '📋 재고 실사 (비추면 확인 처리)' : '🔎 제품 조회 (비추면 바로 표시)';
+      document.getElementById('title').innerText = AUDIT ? '📋 재고 실사 (비추면 확인 처리)' : BATCH ? '🚚 연속 출고 (비추면 목록에 추가)' : '🔎 제품 조회 (비추면 바로 표시)';
       document.getElementById('hint').innerHTML = '라벨의 <b>큰 시리얼 바코드</b>를 초록 사각형에 맞추세요.<br>바코드가 안 읽히면 2~3초 뒤 <b>AI가 라벨 글자를 읽습니다</b>.<br>창은 닫히지 않습니다. 여러 제품을 차례로 비추면 됩니다.';
     }
     window.addEventListener('load', start);
