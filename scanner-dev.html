@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>바코드 스캐너</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body { margin:0; font-family: -apple-system, 'Malgun Gothic', sans-serif; background:#0f172a; color:#fff; min-height:100vh; display:flex; flex-direction:column; }
+    header { padding:14px 16px; font-size:16px; font-weight:800; background:#1e293b; }
+    .wrap { flex:1; display:flex; flex-direction:column; align-items:center; padding:16px; }
+    .frame { position:relative; width:100%; max-width:520px; background:#000; border-radius:14px; overflow:hidden; }
+    video { width:100%; max-height:60vh; object-fit:cover; display:block; }
+    .reticle { position:absolute; left:8%; right:8%; top:32%; bottom:32%; border:3px solid #34C759; border-radius:12px; box-shadow:0 0 0 9999px rgba(0,0,0,0.30); }
+    .status { margin-top:14px; font-size:15px; font-weight:700; text-align:center; min-height:22px; }
+    .result { margin-top:8px; font-size:22px; font-weight:800; color:#34C759; word-break:break-all; text-align:center; }
+    .snap { margin-top:10px; max-width:180px; border-radius:8px; display:none; border:2px solid #334155; }
+    .btns { display:flex; gap:10px; width:100%; max-width:520px; margin-top:16px; }
+    button { flex:1; padding:14px; border:none; border-radius:10px; font-size:15px; font-weight:700; cursor:pointer; }
+    .b-green { background:#34C759; color:#06310F; }
+    .b-gray { background:#334155; color:#fff; }
+    .hint { margin-top:12px; font-size:12px; color:#94a3b8; text-align:center; line-height:1.5; }
+    /* 조회 모드: 카메라 위 정보 카드 */
+    .card { position:absolute; left:10px; right:10px; bottom:10px; background:rgba(15,23,42,0.88); border-radius:12px; padding:12px 14px; display:none; border-left:6px solid #64748b; }
+    .card .st { font-size:22px; font-weight:900; }
+    .card .row { font-size:15px; margin-top:4px; }
+    .ai { position:absolute; top:10px; left:10px; background:rgba(124,58,237,0.9); color:#fff; font-size:12px; font-weight:800; padding:5px 10px; border-radius:20px; display:none; }
+    .torch { position:absolute; top:10px; right:10px; flex:none; width:auto; padding:10px 14px; font-size:14px; font-weight:800; border-radius:22px; background:rgba(15,23,42,0.8); color:#fff; border:2px solid #475569; z-index:2; }
+    .torch.on { background:#FACC15; color:#1f2937; border-color:#FACC15; }
+    .card .sn { font-family:monospace; font-size:12px; color:#94a3b8; margin-top:4px; }
+  </style>
+</head>
+<body>
+  <div style="background:#DC2626;color:#fff;font-size:12px;font-weight:800;text-align:center;padding:4px;">DEV 스캐너 — 테스트용</div>
+  <header id="title">📷 제품 바코드 / QR 스캐너</header>
+  <div class="wrap">
+    <div class="frame">
+      <video id="video" muted playsinline></video>
+      <div class="reticle"></div>
+      <button id="btn-torch" class="torch" onclick="toggleTorch()" style="display:none;">🔦 플래시 켜기</button>
+      <div class="ai" id="ai-badge">🤖 AI 판독 중...</div>
+      <div class="card" id="card">
+        <div class="st" id="c-status"></div>
+        <div class="row" id="c-model"></div>
+        <div class="row" id="c-people"></div>
+        <div class="sn" id="c-serial"></div>
+        <div id="c-extra" style="font-size:15px; font-weight:800; margin-top:6px;"></div>
+      </div>
+    </div>
+    <div class="status" id="status">카메라 준비 중...</div>
+    <div class="result" id="result"></div>
+    <img id="snap" class="snap" alt="촬영본">
+    <div class="btns">
+      <button class="b-green" id="btn-again" style="display:none;" onclick="restart()">다시 스캔</button>
+      <button class="b-green" id="btn-act" style="display:none;" onclick="sendForAction()">이 제품 처리하기</button>
+      <button class="b-gray" id="btn-ai" onclick="aiReadNow()">🤖 AI로 읽기</button>
+      <button class="b-gray" onclick="closeOrBack()">닫기</button>
+    </div>
+    <div class="hint" id="hint">
+      바코드를 초록 사각형 안에 맞추면 자동 인식됩니다.<br>
+      인식한 시리얼과 촬영 이미지가 제품관리시스템으로 자동 전달됩니다.
+    </div>
+  </div>
+
+  <script>
+    var reader = null;
+    var statusEl = document.getElementById('status');
+    var resultEl = document.getElementById('result');
+    var snapEl = document.getElementById('snap');
+    var againBtn = document.getElementById('btn-again');
+
+    // ?mode=lookup : 창을 닫지 않고 계속 비추며 상태를 보여준다 (A4)
+    var LOOKUP = /[?&]mode=lookup\b/.test(location.search);
+    var AUDIT = /[?&]audit=1\b/.test(location.search);
+    // 앱(Apps Script 화면)에서 온 메시지만 받는다
+    function fromApp(e) {
+      try { return /\.googleusercontent\.com$/.test(new URL(e.origin).hostname) || e.origin === 'https://script.google.com'; }
+      catch (er) { return false; }
+    }
+
+    // 바코드 원문에서 실제 시리얼만 추출
+    //  예) HTTP://M.PAYFREE.CO.KR/QR/C.ASPX?A=10102FLX2410800090  →  10102FLX2410800090
+    function extractSerial(raw) {
+      var s = String(raw).trim().toUpperCase();
+      var m = s.match(/[?&]A=([A-Z0-9]+)/);          // payfree QR 파라미터
+      if (m) return m[1];
+      if (s.indexOf('=') >= 0) {                      // 기타 URL 파라미터
+        var tail = s.split('=').pop().replace(/[^A-Z0-9]/g, '');
+        if (tail.length >= 10) return tail;
+      }
+      return s.replace(/[^A-Z0-9]/g, '');             // 일반 바코드(영숫자만)
+    }
+
+    // 제품 시리얼 규격: 영숫자 18~19자, 숫자 포함. 라벨의 작은 바코드(8자리 등)는 버린다.
+    function plausibleSerial(s) {
+      return s.length >= 18 && s.length <= 19 && /[0-9]/.test(s);
+    }
+
+    // 현재 카메라 프레임을 캡처 → JPEG dataURL
+    function grabFrame() {
+      try {
+        var v = document.getElementById('video');
+        if (!v.videoWidth) return null;
+        var c = document.createElement('canvas');
+        c.width = v.videoWidth; c.height = v.videoHeight;
+        c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+        return c.toDataURL('image/jpeg', 0.82);
+      } catch (e) { return null; }
+    }
+
+    function start() {
+      accepted = false; lastGoodAt = Date.now();
+      resultEl.innerText = '';
+      snapEl.style.display = 'none';
+      againBtn.style.display = 'none';
+      statusEl.innerText = '카메라 준비 중...';
+      try {
+        reader = new ZXing.BrowserMultiFormatReader();
+        reader.decodeFromConstraints(
+          { audio:false, video:{ facingMode:{ ideal:'environment' } } },
+          'video',
+          function (res) {
+            if (!res) return;
+            var code = res.getText ? res.getText() : res.text;
+            if (LOOKUP) onLookupFrame(code); else onResult(code);
+          }
+        ).then(function(){ statusEl.innerText = '바코드를 비춰주세요...'; setupTorch(); })
+         .catch(function(e){ statusEl.innerText = '카메라를 열 수 없습니다: ' + e; });
+      } catch (e) { statusEl.innerText = '스캐너 오류: ' + e; }
+    }
+
+    // ── 입력용(기존): 규격 맞는 시리얼 1건을 앱으로 보내고 닫는다 ──
+    var lastRaw = '', sameCount = 0, accepted = false;
+    function onResult(code) {
+      var serial = extractSerial(code);
+      if (!plausibleSerial(serial)) {                 // 작은 바코드·오인식은 무시하고 계속 스캔
+        statusEl.innerText = '시리얼 바코드가 아닙니다 (' + serial.length + '자) — 큰 바코드를 비춰주세요';
+        return;
+      }
+      lastGoodAt = Date.now();
+      if (serial === lastRaw) sameCount++; else { lastRaw = serial; sameCount = 1; }
+      if (sameCount < 2) return;                      // 같은 값 2번 연속일 때만 채택
+      acceptInput(serial, String(code), null);
+    }
+
+    function acceptInput(serial, raw, frame) {
+      if (accepted) return;
+      accepted = true;
+      var image = frame || grabFrame();              // 스트림 정지 전에 프레임 캡처
+      try { if (reader) reader.reset(); } catch(e){}
+
+      resultEl.innerText = serial;
+      if (image) { snapEl.src = image; snapEl.style.display = 'block'; }
+      againBtn.style.display = 'block';
+
+      var sent = false;
+      try {
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage({ type: 'WMS_SCAN_RESULT', serial: serial, image: image, raw: raw }, '*');
+          sent = true;
+        }
+      } catch (e) {}
+
+      if (sent) {
+        statusEl.innerText = '✅ 앱으로 전송 완료 — 창을 닫습니다';
+        setTimeout(function(){ try { window.close(); } catch(e){} }, 1000);
+      } else {
+        statusEl.innerText = '✅ 인식 완료 — 아래 시리얼을 복사해 입력하세요';
+      }
+    }
+
+    // ── 조회용(A4): 계속 비추며 상태 카드 표시 ──
+    var cache = {};            // serial -> 조회 결과
+    var current = '';          // 지금 카드에 보이는 시리얼
+    var pending = {};          // 조회 요청 중
+    var candidate = '', candCount = 0;
+    var lastSeenAt = 0;
+
+    function onLookupFrame(code) {
+      var serial = extractSerial(code);
+      if (!plausibleSerial(serial)) return;           // 작은 바코드는 조용히 무시
+      if (serial === candidate) candCount++; else { candidate = serial; candCount = 1; }
+      if (candCount < 2) return;                      // 같은 값 2번 연속이어야 확정
+      confirmLookup(serial, false);
+    }
+
+    function confirmLookup(serial, byAi) {
+      lastSeenAt = Date.now(); lastGoodAt = Date.now();
+      document.getElementById('c-serial').innerText = serial + (byAi ? '  · AI 판독' : '');
+      if (serial === current) return;
+      current = serial;
+      if (cache[serial]) return showCard(serial, cache[serial]);
+      showCard(serial, null);
+      if (pending[serial]) return;
+      pending[serial] = true;
+      try {
+        window.opener.postMessage({ type: 'WMS_LOOKUP_REQ', serial: serial }, '*');
+      } catch (e) {
+        statusEl.innerText = '앱 창과 연결이 끊겼습니다. 앱에서 다시 여세요.';
+      }
+    }
+
+    window.addEventListener('message', function (e) {
+      var d = e.data;
+      if (!fromApp(e) || !d || d.type !== 'WMS_LOOKUP_RES') return;
+      delete pending[d.serial];
+      cache[d.serial] = d;
+      if (d.serial === current) showCard(d.serial, d);
+    });
+
+    var COLORS = { '입고':'#34C759', '출고':'#3B82F6', '폐기':'#EF4444' };
+    function showCard(serial, d) {
+      var card = document.getElementById('card');
+      card.style.display = 'block';
+      document.getElementById('btn-act').style.display = 'block';
+      var ex = document.getElementById('c-extra');
+      ex.innerText = (d && d.extra) || '';
+      ex.style.color = (d && d.extraColor) || '#cbd5e1';
+      if (!d) {
+        card.style.borderLeftColor = '#64748b';
+        document.getElementById('c-status').innerText = '조회 중...';
+        document.getElementById('c-model').innerText = '';
+        document.getElementById('c-people').innerText = '';
+        return;
+      }
+      if (d.found) {
+        var col = COLORS[d.status] || '#64748b';
+        card.style.borderLeftColor = col;
+        document.getElementById('c-status').innerHTML = '<span style="color:' + col + '">' + (d.status || '-') + '</span>';
+        document.getElementById('c-model').innerText = '모델  ' + (d.model || '-');
+        document.getElementById('c-people').innerText = '담당자  ' + (d.user || '-') + '   ·   PM  ' + (d.pm || '-') +
+          (d.date ? '\n일시  ' + d.date : '');
+      } else {
+        card.style.borderLeftColor = '#94a3b8';
+        document.getElementById('c-status').innerHTML = '<span style="color:#cbd5e1">미등록</span>';
+        document.getElementById('c-model').innerText = d.guessModel ? '추정 모델  ' + d.guessModel : '대장에 없는 제품';
+        document.getElementById('c-people').innerText = d.error ? ('조회 오류: ' + d.error) : '';
+      }
+    }
+
+    // 비추던 제품을 앱으로 보내 입고/출고/폐기 처리 (창은 유지)
+    function sendForAction() {
+      if (!current) return;
+      try {
+        window.opener.postMessage({ type: 'WMS_LOOKUP_PICK', serial: current, image: grabFrame() }, '*');
+        statusEl.innerText = '앱 화면에서 처리하세요 (' + current + ')';
+      } catch (e) { statusEl.innerText = '앱 창과 연결이 끊겼습니다.'; }
+    }
+
+    // 바코드가 화면에서 사라지면 3초 뒤 카드를 흐리게
+    setInterval(function () {
+      if (!LOOKUP || !current) return;
+      document.getElementById('card').style.opacity = (Date.now() - lastSeenAt > 3000) ? '0.45' : '1';
+    }, 500);
+
+    // ── AI 판독 (바코드가 2.5초 넘게 안 잡히면 화면을 찍어 앱의 Vertex AI 로) ──
+    // 키는 앱(Apps Script)에만 있다. 이 페이지는 사진만 보내고 결과만 받는다.
+    var AI_IDLE_MS = 2500, AI_GAP_MS = 3000;
+    var lastGoodAt = Date.now(), aiBusy = false, aiLastAt = 0, aiSeq = 0, aiFails = 0;
+    var aiBadge = document.getElementById('ai-badge');
+
+    function frameForAi() {                     // 긴 변 1280px 로 줄여 보낸다
+      var v = document.getElementById('video');
+      if (!v.videoWidth) return null;
+      var r = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight));
+      var c = document.createElement('canvas');
+      c.width = Math.round(v.videoWidth * r); c.height = Math.round(v.videoHeight * r);
+      c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+      return c.toDataURL('image/jpeg', 0.85);
+    }
+
+    function aiRequest(manual) {
+      if (aiBusy || accepted) return;
+      if (!window.opener || window.opener.closed) { statusEl.innerText = '앱 창이 닫혀 AI 판독을 쓸 수 없습니다.'; return; }
+      var img = frameForAi();
+      if (!img) return;
+      aiBusy = true; aiLastAt = Date.now();
+      aiBadge.style.display = 'block';
+      var id = ++aiSeq;
+      aiPending[id] = img;
+      try { window.opener.postMessage({ type: 'WMS_AI_REQ', id: id, image: img, manual: !!manual }, '*'); }
+      catch (e) { aiBusy = false; aiBadge.style.display = 'none'; }
+      setTimeout(function () { if (aiPending[id]) { delete aiPending[id]; aiBusy = false; aiBadge.style.display = 'none'; } }, 20000);
+    }
+    var aiPending = {};
+
+    function aiReadNow() { aiRequest(true); }
+
+    window.addEventListener('message', function (e) {
+      var d = e.data;
+      if (!fromApp(e) || !d || d.type !== 'WMS_AI_RES' || !aiPending[d.id]) return;
+      var frame = aiPending[d.id];
+      delete aiPending[d.id];
+      aiBusy = false; aiBadge.style.display = 'none';
+      var serial = String(d.serial || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!plausibleSerial(serial) || (d.confidence || 0) < 0.5) {
+        aiFails++;
+        statusEl.innerText = 'AI도 못 읽었습니다' + (d.note ? ' (' + d.note.slice(0, 40) + ')' : '') + ' — 라벨을 더 가까이, 밝게 비춰주세요';
+        return;
+      }
+      aiFails = 0;
+      statusEl.innerText = '🤖 AI 판독: ' + serial + ' (신뢰도 ' + Math.round((d.confidence || 0) * 100) + '%)';
+      if (LOOKUP) { confirmLookup(serial, true); lastGoodAt = Date.now() + 6000; }   // 같은 제품 반복 판독 방지
+      else acceptInput(serial, 'AI:' + serial, frame);
+    });
+
+    // 자동: 바코드가 한동안 안 잡히면 AI 로. 연속 실패하면 간격을 늘려 호출을 아낀다.
+    setInterval(function () {
+      if (accepted || aiBusy) return;
+      var v = document.getElementById('video');
+      if (!v || !v.videoWidth) return;
+      var gap = AI_GAP_MS * Math.min(4, 1 + aiFails);
+      if (Date.now() - lastGoodAt > AI_IDLE_MS && Date.now() - aiLastAt > gap) aiRequest(false);
+    }, 500);
+
+    // ── 플래시(토치) — 어두운 창고용. 지원하는 폰(안드로이드 크롬 등)에서만 버튼이 보인다 ──
+    var torchOn = false;
+    function videoTrack() {
+      var v = document.getElementById('video');
+      var st = v && v.srcObject;
+      return st && st.getVideoTracks ? st.getVideoTracks()[0] : null;
+    }
+    function setupTorch(tries) {
+      tries = tries || 0;
+      var t = videoTrack();
+      if (!t) { if (tries < 20) setTimeout(function () { setupTorch(tries + 1); }, 300); return; }
+      var caps = {};
+      try { caps = t.getCapabilities ? t.getCapabilities() : {}; } catch (e) {}
+      var btn = document.getElementById('btn-torch');
+      if (caps.torch) {
+        btn.style.display = 'block';
+        if (torchOn) applyTorch(true);            // 다시 스캔 시 켠 상태 유지
+      } else {
+        btn.style.display = 'none';
+        if (tries < 6) setTimeout(function () { setupTorch(tries + 1); }, 500);   // 일부 폰은 늦게 알려준다
+      }
+    }
+    function applyTorch(on) {
+      var t = videoTrack();
+      if (!t) return Promise.resolve(false);
+      return t.applyConstraints({ advanced: [{ torch: on }] })
+        .then(function () { return true; })
+        .catch(function () { return false; });
+    }
+    function toggleTorch() {
+      var want = !torchOn;
+      applyTorch(want).then(function (ok) {
+        if (!ok) { statusEl.innerText = '이 폰에서는 플래시를 켤 수 없습니다.'; return; }
+        torchOn = want;
+        var btn = document.getElementById('btn-torch');
+        btn.className = 'torch' + (torchOn ? ' on' : '');
+        btn.innerText = torchOn ? '🔦 플래시 끄기' : '🔦 플래시 켜기';
+      });
+    }
+
+    function restart() { start(); }
+
+    function closeOrBack() {
+      try { if (reader) reader.reset(); } catch(e){}
+      try { window.close(); } catch(e){}
+      if (history.length > 1) history.back(); else statusEl.innerText = '이 창을 닫아 주세요.';
+    }
+
+    if (LOOKUP) {
+      document.getElementById('title').innerText = AUDIT ? '📋 재고 실사 (비추면 확인 처리)' : '🔎 제품 조회 (비추면 바로 표시)';
+      document.getElementById('hint').innerHTML = '라벨의 <b>큰 시리얼 바코드</b>를 초록 사각형에 맞추세요.<br>바코드가 안 읽히면 2~3초 뒤 <b>AI가 라벨 글자를 읽습니다</b>.<br>창은 닫히지 않습니다. 여러 제품을 차례로 비추면 됩니다.';
+    }
+    window.addEventListener('load', start);
+    window.addEventListener('pagehide', function(){ try { if (reader) reader.reset(); } catch(e){} });
+  </script>
+</body>
+</html>
