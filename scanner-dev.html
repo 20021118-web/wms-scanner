@@ -99,11 +99,11 @@
     // 앱에서 인쇄한 데이터매트릭스 라벨: 수동 등록 시리얼 / 랙·선반 위치
     function specialCode(raw) {
       var t = String(raw || '').trim().toUpperCase();
-      if (/^MANUAL-[0-9]{6}-[0-9]{3,}$/.test(t)) return t;
+      if (/^[A-Z0-9][A-Z0-9-]*-[0-9]{6}-[0-9]{3,}$/.test(t)) return t;   // 수동 등록: 모델명-날짜-순번
       if (/^LOC:.+/.test(t)) return 'LOC:' + String(raw).trim().slice(4).trim();
       return '';
     }
-    function isSpecial(s) { return /^MANUAL-|^LOC:/.test(s); }
+    function isSpecial(s) { return /-[0-9]{6}-[0-9]{3,}$|^LOC:/.test(s); }
 
     // 현재 카메라 프레임을 캡처 → JPEG dataURL
     function grabFrame() {
